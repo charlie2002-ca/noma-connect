@@ -466,3 +466,33 @@ Subsequent recovery retains the existing throttled retry policy. Each returned
 hub requests fresh child state independently; no integration reload is needed.
 Debug logs distinguish continued app activity, cloud handoff failures, and
 post-app broadcast recovery without including network addresses or payloads.
+
+### Account-snapshot synchronization in Auto
+
+Account discovery/state snapshots still refresh every five minutes. Where a
+string does not send a useful report, an app change cannot synchronize before
+that account value becomes available. Incoming device reports are applied
+immediately; this policy does not delay them or use snapshots as command proof.
+
+Snapshot protection now compares raw account baselines and a bounded history
+of older HA command values with the incoming fields. A distinguishable account
+change can synchronize on the next refresh instead of waiting out the whole
+11-minute protection window. Known stale values remain held during that window.
+Theme and RGB are evaluated together: matching programme alone cannot release
+protection for a conflicting or missing colour. Missing/black RGB is never
+invented. Baselines survive restart alongside the existing saved state.
+
+A return to a known older value can be either a delayed snapshot or a deliberate
+app change. Without a vendor revision/timestamp these are indistinguishable;
+that case, and legacy records without a usable baseline, keep the conservative
+bounded fallback. This cannot guarantee instantaneous Gen 1 app synchronization.
+Local only remains discovery-on-load only.
+
+Debug entries `NOMA snapshot merge` identify the anonymous session/target slot,
+field names and decision: `new_snapshot`, `caught_up`, `known_stale`,
+`unknown_baseline`, `partial_snapshot`, `history_limit`, `protection_expired`,
+or `unprotected`. Histories are bounded; overflowing history keeps conservative
+protection rather than classifying a forgotten command as a new app change.
+`NOMA account snapshot applied` records the device count and fetch/merge time.
+Diagnostics expose the latest decision summaries and assumption field names,
+without raw baseline histories, device addresses, account details or payloads.

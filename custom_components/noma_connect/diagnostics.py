@@ -34,6 +34,28 @@ def _mask_mac(mac_key: str) -> str:
     return f"{mac_key[:4]}****{mac_key[-2:]}"
 
 
+def _snapshot_status(client):
+    """Expose decision reasons/field names, never raw baseline histories."""
+    from .protocol import SEARCHLIST_FIELDS, packet_identity
+
+    reasons = {"initial", "unprotected", "caught_up", "new_snapshot",
+               "known_stale", "unknown_baseline", "protection_expired", "partial_snapshot", "history_limit"}
+    result = []
+    for device in getattr(client, "devices", {}).values():
+        decisions = {
+            reason: [name for name in fields if name in SEARCHLIST_FIELDS]
+            for reason, fields in getattr(device, "snapshot_decisions", {}).items()
+            if reason in reasons and isinstance(fields, list)
+        }
+        if decisions:
+            session, slot = packet_identity(device.key)
+            result.append({"session": session, "target_slot": slot,
+                           "decisions": decisions,
+                           "assumed_fields": [name for name in device.assumed_fields
+                                              if name in (*SEARCHLIST_FIELDS, "power")]})
+    return result
+
+
 def _local_startup_status(coordinator):
     if coordinator is None:
         return {}
@@ -56,6 +78,7 @@ def _local_startup_status(coordinator):
         )
         if client
         else getattr(coordinator, "cloud_authenticated", False),
+        "snapshot_sync": _snapshot_status(client),
         "local_connections": len(local.connections)
         if client and local
         else sum(local.connected(serial) for serial in (coordinator.data or {}))

@@ -170,10 +170,11 @@ SEARCHLIST_FIELDS = ("brightness", "theme", "effect", "speed", "rgb")
 
 # How long a just-commanded (assumed) or just-reported value wins over
 # the searchlist snapshot. The snapshot poll runs every 300 s and can
-# lag a command, so the window covers two polls: a just-commanded
-# colour/brightness cannot revert on the next poll, and an official-app
-# change syncs in once the window passes with no genuine report.
+# lag a command. This is the conservative fallback for known stale or
+# ambiguous snapshots, not a blanket delay: a distinct account change can
+# sync immediately when its baseline is known.
 SEARCHLIST_PROTECTION_WINDOW = 660.0
+SNAPSHOT_HISTORY_LIMIT = 32
 
 
 def normalize_mac(mac: str) -> str:
@@ -207,6 +208,12 @@ class NomaDevice:
     # assumed power never expires this way.
     assumed_at: dict[str, float] = field(default_factory=dict)
     reported_at: dict[str, float] = field(default_factory=dict)
+    # Raw account observations stay separate from live/commanded values.
+    snapshot_values: dict[str, Any] = field(default_factory=dict)
+    snapshot_targets: dict[str, Any] = field(default_factory=dict)
+    snapshot_stale: dict[str, list[Any]] = field(default_factory=dict)
+    snapshot_overflow: list[str] = field(default_factory=list)
+    snapshot_decisions: dict[str, list[str]] = field(default_factory=dict)
     brightness: Optional[int] = None  # 0-100, the app's dimmer percent
     theme: Optional[int] = None  # theme id (searchlist "mode")
     effect: Optional[int] = None  # lightshow/effect index
@@ -239,6 +246,17 @@ class NomaDevice:
         self.assumed_fields = sorted(set(self.assumed_fields) | set(fields))
         for name in fields:
             self.assumed_at[name] = stamp
+            if name not in SEARCHLIST_FIELDS:
+                continue
+            current = getattr(self, name)
+            history = self.snapshot_stale.setdefault(name, [])
+            for value in (self.snapshot_values.get(name), self.snapshot_targets.get(name)):
+                if value is not None and value != current and value not in history:
+                    history.append(value)
+            if len(history) > SNAPSHOT_HISTORY_LIMIT and name not in self.snapshot_overflow:
+                self.snapshot_overflow.append(name)
+            self.snapshot_stale[name] = history[-SNAPSHOT_HISTORY_LIMIT:]
+            self.snapshot_targets[name] = current
 
     def clear_assumed(self, fields) -> None:
         drop = set(fields)
@@ -253,6 +271,14 @@ class NomaDevice:
             if name not in self.reported_fields:
                 self.reported_fields.append(name)
             self.reported_at[name] = stamp
+            if name in SEARCHLIST_FIELDS:
+                previous = getattr(self, name)
+                history = self.snapshot_stale.setdefault(name, [])
+                if previous is not None and previous not in history:
+                    history.append(previous)
+                if len(history) > SNAPSHOT_HISTORY_LIMIT and name not in self.snapshot_overflow:
+                    self.snapshot_overflow.append(name)
+                self.snapshot_stale[name] = history[-SNAPSHOT_HISTORY_LIMIT:]
 
 
 def _device_from_entry(entry: dict[str, Any], hub_mac: Optional[str]) -> NomaDevice:
@@ -314,13 +340,12 @@ def merge_searchlist(
 ) -> dict[str, NomaDevice]:
     """Merge a fresh searchlist snapshot into the live device dict.
 
-    The snapshot seeds brightness/theme/effect/speed/colour, like the
-    app's startup display. A just-commanded (assumed) or just-reported
-    value wins over the snapshot only inside the bounded protection
-    window, so a stale snapshot cannot revert a command on the next
-    poll; after the window a newer snapshot value syncs in, which is
-    how official-app changes reach Home Assistant. Power is not in the
-    snapshot and is always kept from live/assumed state.
+    Raw account baselines are separate from the displayed state. Inside
+    the protection window, snapshots matching a pre-command or older
+    command value stay held; distinct account changes can sync on the
+    next refresh. Unknown baselines retain conservative bounded protection.
+    Theme/RGB move together. Power has no account-snapshot field and is
+    always kept from live/assumed state; a snapshot never confirms a write.
     """
     stamp = time.monotonic() if now is None else now
     merged: dict[str, NomaDevice] = {}
@@ -341,6 +366,10 @@ def merge_searchlist(
             device.ab_volume = old.ab_volume
             device.ab_mode = old.ab_mode
             device.ab_song_count = old.ab_song_count
+            device.snapshot_values = dict(old.snapshot_values)
+            device.snapshot_targets = dict(old.snapshot_targets)
+            device.snapshot_stale = {k: list(v) for k, v in old.snapshot_stale.items()}
+            device.snapshot_overflow = list(old.snapshot_overflow)
             snapshot_values = {
                 field_name: getattr(device, field_name)
                 for field_name in SEARCHLIST_FIELDS
@@ -362,42 +391,78 @@ def merge_searchlist(
                     return True
                 return stamp - marked_at <= SEARCHLIST_PROTECTION_WINDOW
 
-            # Theme and colour move together: a protected colour keeps
-            # its theme, and a protected theme keeps its colour.
-            colour_protected = protected(
-                old.assumed_fields, device.assumed_at, "rgb"
-            ) or protected(old.reported_fields, device.reported_at, "rgb")
-            theme_protected = protected(
-                old.assumed_fields, device.assumed_at, "theme"
-            ) or protected(old.reported_fields, device.reported_at, "theme")
-            for field_name in SEARCHLIST_FIELDS:
-                is_protected = protected(
-                    old.assumed_fields, device.assumed_at, field_name
-                ) or protected(old.reported_fields, device.reported_at, field_name)
-                if field_name in ("theme", "rgb") and (
-                    colour_protected or theme_protected
-                ):
-                    is_protected = True
-                snapshot_value = snapshot_values.get(field_name)
-                if (
-                    is_protected
-                    and snapshot_value is not None
-                    and snapshot_value == getattr(old, field_name)
-                ):
-                    # The snapshot caught up with the live value, so the
-                    # rest of the window does not need to block a later
-                    # official-app change.
-                    is_protected = False
-                if is_protected:
-                    setattr(device, field_name, getattr(old, field_name))
-                else:
-                    # Window passed (or never marked): the snapshot
-                    # value stands and the marking expires. A snapshot
-                    # with no value keeps the old one (handled above).
-                    device.clear_assumed([field_name])
-                    if field_name in device.reported_fields:
-                        device.reported_fields.remove(field_name)
-                    device.reported_at.pop(field_name, None)
+            active = {
+                name for name in SEARCHLIST_FIELDS
+                if protected(old.assumed_fields, device.assumed_at, name)
+                or protected(old.reported_fields, device.reported_at, name)
+            }
+            decisions: dict[str, list[str]] = {}
+
+            def same(name, left, right):
+                if name == "rgb" and left is not None and right is not None:
+                    return tuple(left) == tuple(right)
+                return left == right
+
+            for group in (("brightness",), ("effect",), ("speed",), ("theme", "rgb")):
+                present = [name for name in group if snapshot_values[name] is not None]
+                differing = [name for name in present
+                             if not same(name, snapshot_values[name], getattr(old, name))]
+                guarded = bool(active.intersection(group))
+                reason = "unprotected"
+                hold = False
+                if guarded and differing:
+                    known = True
+                    stale = False
+                    overflow = False
+                    for name in differing:
+                        history = [value for value in old.snapshot_stale.get(name, [])
+                                   if not same(name, value, getattr(old, name))]
+                        baseline = old.snapshot_values.get(name)
+                        if baseline is not None:
+                            history.append(baseline)
+                        target = old.snapshot_targets.get(name)
+                        if target is not None and not same(name, target, getattr(old, name)):
+                            history.append(target)
+                        if not history:
+                            known = False
+                        if name in old.snapshot_overflow:
+                            overflow = True
+                            known = False
+                        if any(same(name, snapshot_values[name], value) for value in history):
+                            stale = True
+                    hold = stale or not known
+                    reason = ("known_stale" if stale else "history_limit" if overflow
+                              else "unknown_baseline" if not known else "new_snapshot")
+                elif guarded:
+                    reason = "partial_snapshot" if active.intersection(group) - set(present) else "caught_up"
+                elif differing and any(name in old.assumed_fields or name in old.reported_fields for name in group):
+                    reason = "protection_expired"
+                decisions.setdefault(reason, []).extend(present)
+                if hold:
+                    # Colour is a unit: matching theme alone cannot release
+                    # protection while the RGB from this snapshot is stale.
+                    for name in group:
+                        setattr(device, name, getattr(old, name))
+                    continue
+                release = [] if reason == "partial_snapshot" else group if reason == "new_snapshot" else present
+                for name in release:
+                    device.clear_assumed([name])
+                    if name in device.reported_fields:
+                        device.reported_fields.remove(name)
+                    device.reported_at.pop(name, None)
+                    device.snapshot_targets.pop(name, None)
+                    device.snapshot_stale.pop(name, None)
+                    if name in device.snapshot_overflow:
+                        device.snapshot_overflow.remove(name)
+            # Always retain raw observations, even when they were held. Never
+            # turn an omitted/black colour into an observed colour value.
+            device.snapshot_values.update({k: v for k, v in snapshot_values.items() if v is not None})
+            device.snapshot_decisions = {k: sorted(v) for k, v in decisions.items() if v}
+            session, slot = packet_identity(device.key)
+            logging.getLogger(__name__).debug(
+                "NOMA snapshot merge session=%s target_slot=%d decisions=%s",
+                session, slot, device.snapshot_decisions,
+            )
             # Assumed fields the snapshot does not carry (power, motion)
             # keep their marking until a genuine report replaces them.
             for field_name in old.assumed_fields:
@@ -415,6 +480,12 @@ def merge_searchlist(
                 and device.theme not in (45, 46)
             ):
                 device.last_color_theme = device.theme
+        if old is None:
+            device.snapshot_values = {
+                name: getattr(device, name) for name in SEARCHLIST_FIELDS
+                if getattr(device, name) is not None
+            }
+            device.snapshot_decisions = {"initial": sorted(device.snapshot_values)}
         merged[device.key] = device
     return merged
 

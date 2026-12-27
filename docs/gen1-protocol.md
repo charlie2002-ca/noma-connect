@@ -188,5 +188,5 @@ same bounded snapshot protection as restored command assumptions, even if the
 previous account refresh cleared their assumption markings. This prevents stale
 discovery defaults from replacing the restored display. Genuine reports still
 replace restored values immediately, and subsequent account changes synchronize
-after the existing protection window. No control commands are sent to restore
-Home Assistant's display.
+when distinguishable from stale values; ambiguous values retain bounded
+protection. No control commands are sent to restore Home Assistant's display.

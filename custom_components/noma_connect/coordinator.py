@@ -117,9 +117,10 @@ class NomaCoordinator(DataUpdateCoordinator[dict[str, NomaDevice]]):
         Gen 1 restores all cached fields as assumed, even when a prior
         account snapshot cleared their command marking. Hub fields keep
         their saved assumed marking. Both are stamped at restore time, which makes them win over a stale discovery-cache
-        or searchlist snapshot for the bounded protection window in
-        merge_searchlist; a genuine report clears it, and after the
-        window a newer snapshot value syncs in. A restart therefore
+        or searchlist snapshot in merge_searchlist. Known-stale account
+        values stay held while distinct account changes can sync sooner;
+        genuine reports still take priority. Unknown baselines retain
+        the bounded fallback window. A restart therefore
         restores the last commanded state without re-arming a permanent
         override. An older saved record with no assumed_fields marking
         at all has every restored field marked assumed, for the same
@@ -144,6 +145,30 @@ class NomaCoordinator(DataUpdateCoordinator[dict[str, NomaDevice]]):
             )
             if not state:
                 continue
+            from .local_cache import clean_snapshot_metadata
+            from .protocol import SEARCHLIST_FIELDS, SNAPSHOT_HISTORY_LIMIT
+
+            # Old discovery records have no raw-snapshot metadata. Capture
+            # their pre-restore defaults before overlaying the saved display.
+            discovery_values = {
+                name: getattr(device, name) for name in SEARCHLIST_FIELDS
+                if getattr(device, name) is not None
+            }
+            if not device.snapshot_values:
+                device.snapshot_values = {
+                    name: getattr(device, name) for name in SEARCHLIST_FIELDS
+                    if getattr(device, name) is not None
+                }
+            for name, value in clean_snapshot_metadata(state).items():
+                setattr(device, name, value)
+            for name, value in discovery_values.items():
+                if name in state and value != state[name]:
+                    history = device.snapshot_stale.setdefault(name, [])
+                    if value not in history:
+                        history.append(value)
+                    if len(history) > SNAPSHOT_HISTORY_LIMIT and name not in device.snapshot_overflow:
+                        device.snapshot_overflow.append(name)
+                    device.snapshot_stale[name] = history[-SNAPSHOT_HISTORY_LIMIT:]
             for name in ASSUMED_STATE_FIELDS:
                 if name in state and not (device.hub_mac and name == "power"):
                     setattr(device, name, state[name])
@@ -213,6 +238,11 @@ class NomaCoordinator(DataUpdateCoordinator[dict[str, NomaDevice]]):
         ]
         key = assumed_device_key(device.mac)
         if len(state) > 1:
+            from .local_cache import clean_snapshot_metadata, SNAPSHOT_METADATA_FIELDS
+
+            state.update(clean_snapshot_metadata({
+                name: getattr(device, name) for name in SNAPSHOT_METADATA_FIELDS
+            }))
             # Merge over any existing record: a device list that has
             # not relearned a field yet (value None above) must never
             # erase the saved value for it, and an empty state must
@@ -302,7 +332,12 @@ class NomaCoordinator(DataUpdateCoordinator[dict[str, NomaDevice]]):
         try:
             devices = {}
             for raw in payload["devices"]:
-                device = NomaDevice(**{**raw, "online": False})
+                from .local_cache import clean_snapshot_metadata, SNAPSHOT_METADATA_FIELDS
+
+                sanitized = {k: v for k, v in raw.items()
+                             if k not in (*SNAPSHOT_METADATA_FIELDS, "snapshot_decisions")}
+                sanitized.update(clean_snapshot_metadata(raw))
+                device = NomaDevice(**{**sanitized, "online": False})
                 for name in ("rgb", "last_rgb"):
                     if isinstance(getattr(device, name), list):
                         setattr(device, name, tuple(getattr(device, name)))
