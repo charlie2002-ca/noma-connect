@@ -1,6 +1,6 @@
 """Account families and dispatch for single-family or automatic accounts."""
 
-from importlib import import_module
+from homeassistant.helpers.importlib import async_import_module
 
 CONF_PROVIDER = "provider"
 CHRISTMAS = "advanced_christmas"
@@ -23,7 +23,7 @@ async def setup_platform(hass, entry, add_entities, platform, christmas_setup=No
     runtime = hass.data["noma_connect"][entry.entry_id]
 
     async def setup_iq():
-        module = import_module(f"{__package__}.iq.{platform}")
+        module = await async_import_module(hass, f"{__package__}.iq.{platform}")
         await module.async_setup_entry(hass, entry, add_entities)
 
     if hasattr(runtime, "coordinators"):

@@ -301,3 +301,53 @@ async def test_local_only_never_retries_pending_service_after_discovery(monkeypa
     await runtime._retry()
     factory.assert_not_called()
     assert runtime.pending == {IQ}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["iq", "combined", "late_recovery"])
+async def test_uncached_iq_platform_import_runs_off_event_loop(monkeypatch, mode):
+    """First platform imports must not block HA, including late service recovery."""
+    import asyncio
+    import threading
+    from homeassistant.helpers import importlib as ha_importlib
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    setup_threads = []
+    import_threads = []
+
+    async def setup(hass, entry, add_entities):
+        setup_threads.append(threading.get_ident())
+
+    # A fresh synthetic platform exercises the helper's uncached import path.
+    module_name = "custom_components.noma_connect.iq.startup_regression"
+
+    def import_module(name):
+        assert name == module_name
+        import_threads.append(threading.get_ident())
+        return SimpleNamespace(async_setup_entry=setup)
+
+    monkeypatch.setattr(ha_importlib.importlib, "import_module", import_module)
+
+    async def import_executor(fn, *args):
+        return await asyncio.to_thread(fn, *args)
+
+    runtime = AutomaticAccount(None, None, None)
+    if mode == "combined":
+        runtime.coordinators[IQ] = coordinator()
+    elif mode == "late_recovery":
+        runtime.pending.add(IQ)
+    hass = SimpleNamespace(
+        data={DOMAIN: {"entry": coordinator() if mode == "iq" else runtime}},
+        loop=loop,
+        async_add_import_executor_job=import_executor,
+    )
+    entry = SimpleNamespace(entry_id="entry", data={"provider": IQ})
+    await setup_platform(hass, entry, Mock(), "startup_regression")
+    if mode == "late_recovery":
+        assert not import_threads
+        runtime.factory = AsyncMock(return_value=coordinator())
+        await runtime._connect(IQ)
+    assert len(import_threads) == 1
+    assert import_threads[0] != loop_thread
+    assert setup_threads == [loop_thread]
