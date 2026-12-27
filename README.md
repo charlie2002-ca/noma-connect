@@ -120,7 +120,7 @@ for other update options.
 Home Assistant version, device model, and steps to reproduce the problem.
 Leave passwords, tokens, and account credentials out of reports.
 
-If you would like to support development, you can [contribute through PayPal](https://paypal.me/ricearoni420).
+[![Support](https://img.shields.io/badge/support-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/ricearoni420)
 
 <details>
 <summary>Credits and source projects</summary>
