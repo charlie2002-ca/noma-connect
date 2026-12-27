@@ -72,6 +72,44 @@ def _valid_int(value):
     return type(value) is int
 
 
+SNAPSHOT_METADATA_FIELDS = ("snapshot_values", "snapshot_targets", "snapshot_stale", "snapshot_overflow")
+
+
+def clean_snapshot_metadata(raw):
+    """Bound and validate account baselines; never persist arbitrary keys."""
+    from .protocol import SEARCHLIST_FIELDS, SNAPSHOT_HISTORY_LIMIT
+
+    cleaned = {}
+    for kind in SNAPSHOT_METADATA_FIELDS:
+        mapping = raw.get(kind)
+        if kind == "snapshot_overflow":
+            if isinstance(mapping, list):
+                cleaned[kind] = sorted(set(cleaned.get(kind, [])) | {
+                    name for name in SEARCHLIST_FIELDS if name in mapping
+                })
+            continue
+        if not isinstance(mapping, dict):
+            continue
+        values = {}
+        for name in SEARCHLIST_FIELDS:
+            candidates = mapping.get(name, []) if kind == "snapshot_stale" else [mapping.get(name)]
+            if not isinstance(candidates, list):
+                continue
+            valid = []
+            if kind == "snapshot_stale" and len(candidates) > SNAPSHOT_HISTORY_LIMIT:
+                cleaned.setdefault("snapshot_overflow", []).append(name)
+            for value in candidates[-SNAPSHOT_HISTORY_LIMIT:]:
+                if name == "rgb":
+                    if _valid_rgb(value):
+                        valid.append(tuple(value))
+                elif type(value) is int and (name != "brightness" or 0 <= value <= 100):
+                    valid.append(value)
+            if valid:
+                values[name] = valid if kind == "snapshot_stale" else valid[-1]
+        cleaned[kind] = values
+    return cleaned
+
+
 def clean_assumed_state(raw):
     """Validate one persisted assumed-state record; drop anything corrupt."""
     if not isinstance(raw, dict):
@@ -92,6 +130,8 @@ def clean_assumed_state(raw):
         state["assumed_fields"] = [
             name for name in assumed if name in ASSUMED_MARKABLE_FIELDS
         ]
+    if state:
+        state.update(clean_snapshot_metadata(raw))
     return state or None
 
 

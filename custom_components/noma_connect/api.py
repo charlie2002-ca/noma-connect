@@ -669,8 +669,11 @@ class NomaClient:
 
     async def async_refresh_devices(self) -> dict[str, NomaDevice]:
         """Re-fetch searchlist and merge it into the live registry."""
+        started = time.monotonic()
         fresh = await self.rest.async_get_searchlist()
         self.devices = merge_searchlist(self.devices, fresh)
+        _LOGGER.debug("NOMA account snapshot applied devices=%d elapsed_ms=%.1f",
+                      len(fresh), (time.monotonic() - started) * 1000)
         if self._mqtt is not None:
             self._mqtt.set_endpoints(self._endpoint_macs())
         return self.devices
@@ -1145,6 +1148,14 @@ class NomaClient:
             retained = set(getattr(device, name)) - fields
             restored = set(before.get(name, [])) & fields
             setattr(device, name, sorted(retained | restored))
+        device.snapshot_overflow = sorted((set(device.snapshot_overflow) - fields) | (
+            set(before.get("snapshot_overflow", [])) & fields))
+        for name in ("snapshot_targets", "snapshot_stale"):
+            metadata = getattr(device, name)
+            for field in fields:
+                metadata.pop(field, None)
+                if field in before.get(name, {}):
+                    metadata[field] = copy.deepcopy(before[name][field])
         for name in ("assumed_at", "reported_at"):
             stamps = getattr(device, name)
             for field in fields:
