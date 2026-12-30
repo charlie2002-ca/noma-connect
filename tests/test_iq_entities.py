@@ -33,7 +33,33 @@ def fixture(model, values):
 
 
 @pytest.mark.asyncio
-async def test_light_command_sends_hue_and_saturation():
+async def test_values_captured_from_a_live_gu10_color_bulb():
+    """Green picked in the NOMA app: mode "color", packed RGB."""
+    c, d = fixture(
+        "gu10-color",
+        dict(power=1, brightness=100, color_select=1769216, color_saturation=100,
+             mode="color", color_bright=100, color_temp=100),
+    )
+    light = NomaLight(c, d)
+    assert light.color_mode == "rgb"
+    assert light.rgb_color == (26, 255, 0)
+    await light.async_turn_on(rgb_color=(0, 0, 255))
+    assert dict(c.write.await_args.args[1])["mode"] == "color"
+    await light.async_turn_on(color_temp_kelvin=5000)
+    assert dict(c.write.await_args.args[1])["mode"] == "white"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,expected", [("gu10-color", "color"), ("a19-color", "colour")])
+async def test_gu10_recovers_from_mode_name_written_by_earlier_releases(model, expected):
+    c, d = fixture(model, dict(power=1, brightness=100, color_select=0,
+                               color_saturation=100, mode="colour"))
+    await NomaLight(c, d).async_turn_on(rgb_color=(0, 0, 255))
+    assert dict(c.write.await_args.args[1])["mode"] == expected
+
+
+@pytest.mark.asyncio
+async def test_light_command_matches_app_not_hue():
     c, d = fixture(
         "a19-color",
         dict(
@@ -47,13 +73,13 @@ async def test_light_command_sends_hue_and_saturation():
     )
     light = NomaLight(c, d)
     c.write.assert_not_called()
-    await light.async_turn_on(hs_color=(120.4, 80), brightness=255)
+    await light.async_turn_on(rgb_color=(255, 0, 0), brightness=255)
     assert c.write.await_args.args == (
         "serial",
         [
-            ("mode", "colour"),
-            ("color_select", 120),
-            ("color_saturation", 80),
+            ("mode", "color"),
+            ("color_select", 16711680),
+            ("color_saturation", 100),
             ("brightness", 100),
             ("color_bright", 100),
             ("power", 1),

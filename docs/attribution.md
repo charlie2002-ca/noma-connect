@@ -8,7 +8,7 @@ Community implementations consulted and adapted:
 
 - [tszulc/hacs-nomaiq](https://github.com/tszulc/hacs-nomaiq), `bca9e8700bf6c261c29fbeee7d68ccde68ac6aeb`: snapshot/coordinator and humidity-device patterns.
 - [bains9/hacs-nomaiq](https://github.com/bains9/hacs-nomaiq), `05f83925cd0662665d93f0f5fa9689162c196a30`: ceiling-fan controls, fan-light white indices, paired watering zones.
-- [infovirtuel/hacs-nomaiq](https://github.com/infovirtuel/hacs-nomaiq), `da44ebaf1ff432a6c3967b3b35319ddd873161bc`: color-light exploration. Its hue-to-color_select write is used by this fork for colour bulbs; packed RGB is kept for the RGBIC strip.
+- [infovirtuel/hacs-nomaiq](https://github.com/infovirtuel/hacs-nomaiq), `da44ebaf1ff432a6c3967b3b35319ddd873161bc`: color-light exploration. Its hue-to-color_select write was not retained: the app uses packed 24-bit RGB.
 - [lyntoo/ha-noma-iq](https://github.com/lyntoo/ha-noma-iq), `8b013bf1a93d37e7880ad9e19f40afb0a4aeb52e`: explicit AC model, mode and fan-speed mappings.
 - [williamcadev/hacs-nomaiq](https://github.com/williamcadev/hacs-nomaiq) and its [upstream PR #5](https://github.com/mnfjorge/hacs-nomaiq/pull/5): door/window contact status and battery mapping.
 - [goofee76/hacs-nomaiq](https://github.com/goofee76/hacs-nomaiq) and [gravyflex/noma-iq-homeassistant](https://github.com/gravyflex/noma-iq-homeassistant): dehumidifier property corroboration.
