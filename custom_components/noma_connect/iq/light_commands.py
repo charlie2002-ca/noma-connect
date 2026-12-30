@@ -61,6 +61,17 @@ class NomaLightCommands(NomaEntity):
             return held[0]
         return super().value(prop, default)
 
+    @property
+    def extra_state_attributes(self):
+        """Add the raw colour values, to check a model's encoding."""
+        attrs = super().extra_state_attributes
+        if (device := self.device) is not None:
+            attrs["noma_model"] = device.model
+            for name in ("mode", "color_select", "color_saturation"):
+                if device.has(name):
+                    attrs[f"raw_{name}"] = device.value(name)
+        return attrs
+
     def _validated(self, writes):
         """Reject a bad value before it can be merged with other commands."""
         if (device := self.device) is not None:

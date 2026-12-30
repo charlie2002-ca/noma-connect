@@ -33,7 +33,7 @@ def fixture(model, values):
 
 
 @pytest.mark.asyncio
-async def test_light_command_matches_app_not_hue():
+async def test_light_command_sends_hue_and_saturation():
     c, d = fixture(
         "a19-color",
         dict(
@@ -47,13 +47,13 @@ async def test_light_command_matches_app_not_hue():
     )
     light = NomaLight(c, d)
     c.write.assert_not_called()
-    await light.async_turn_on(rgb_color=(255, 0, 0), brightness=255)
+    await light.async_turn_on(hs_color=(120.4, 80), brightness=255)
     assert c.write.await_args.args == (
         "serial",
         [
-            ("color_select", 16711680),
-            ("color_saturation", 100),
             ("mode", "colour"),
+            ("color_select", 120),
+            ("color_saturation", 80),
             ("brightness", 100),
             ("color_bright", 100),
             ("power", 1),
