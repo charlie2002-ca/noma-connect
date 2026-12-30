@@ -1,7 +1,5 @@
 {
-  "name": "NOMA Connect",
+  "name": "NOMA Connect (HomeKit)",
   "render_readme": true,
-  "zip_release": true,
-  "filename": "noma-connect.zip",
   "homeassistant": "2026.12.2"
 }
