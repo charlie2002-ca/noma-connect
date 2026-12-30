@@ -57,7 +57,7 @@ async def test_rgbic_uses_color_not_legacy_colour_and_one_brightness_channel():
             ("power", 1),
         ],
     )
-    assert light.is_on is False
+    assert light.is_on is True
     assert light.unique_id == "nomaiq_light_s"
 
 
@@ -116,7 +116,7 @@ async def test_effect_brightness_preserves_colors_and_saturation():
         "b": 100,
     }
     assert "brightness" not in dict(writes)
-    assert light.brightness == 128
+    assert light.brightness == 255
 
 
 @pytest.mark.asyncio

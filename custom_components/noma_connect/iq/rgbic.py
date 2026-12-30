@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from homeassistant.components.light import LightEntity, ColorMode, LightEntityFeature
 from homeassistant.exceptions import ServiceValidationError
-from .entity import NomaEntity
+from .light_commands import NomaLightCommands
 from .model import boolean, rgb_to_decimal, decimal_to_rgb
 
 # LightstripConstants and LightstripMode (wrapper/lightstrips) in app 6.9.1.
@@ -49,7 +49,7 @@ def effects(device):
     return result
 
 
-class NomaRGBIC(NomaEntity, LightEntity):
+class NomaRGBIC(NomaLightCommands, LightEntity):
     def __init__(self, coordinator, device):
         super().__init__(coordinator, device, "light", required=("power",))
         modes = set()
@@ -112,7 +112,7 @@ class NomaRGBIC(NomaEntity, LightEntity):
             return None
         active = effects(self.device).get(self.effect)
         raw = (
-            active[4].get("b")
+            json.loads(self.value(active[3])).get("b")
             if active
             else self.value(
                 "color_bright" if self.value("mode") == "color" else "brightness"
@@ -134,7 +134,7 @@ class NomaRGBIC(NomaEntity, LightEntity):
         )
 
     async def async_turn_off(self, **kwargs):
-        await self.write(("power", 0))
+        await self.send([("power", 0)], replace=True)
 
     async def async_turn_on(self, **kwargs):
         if not self.device:
@@ -204,4 +204,4 @@ class NomaRGBIC(NomaEntity, LightEntity):
                     ("color_bright" if mode == "color" else "brightness", percent)
                 )
         writes.append(("power", 1))
-        await self.coordinator.write(self.serial, writes)
+        await self.send(self._validated(writes))

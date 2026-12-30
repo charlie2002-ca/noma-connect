@@ -9,7 +9,7 @@ from homeassistant.components.light import (
     ATTR_WHITE,
 )
 from homeassistant.exceptions import ServiceValidationError
-from .entity import NomaEntity
+from .light_commands import NomaLightCommands
 from .model import boolean, rgb_to_decimal, decimal_to_rgb
 from .profiles import LIGHT_MODELS
 from .discovery import setup_entities
@@ -41,7 +41,7 @@ def light_profile(d):
     return power, brightness
 
 
-class NomaLight(NomaEntity, LightEntity):
+class NomaLight(NomaLightCommands, LightEntity):
     def __init__(self, coordinator, device):
         super().__init__(
             coordinator,
@@ -177,10 +177,10 @@ class NomaLight(NomaEntity, LightEntity):
             if self.bright == "brightness" and d.writable("color_bright"):
                 writes.append(("color_bright", percent))
         writes.append((self.power, 1))
-        await self.coordinator.write(self.serial, writes)
+        await self.send(self._validated(writes))
 
     async def async_turn_off(self, **kwargs):
-        await self.write((self.power, 0))
+        await self.send([(self.power, 0)], replace=True)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):

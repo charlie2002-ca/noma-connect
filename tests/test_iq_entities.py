@@ -59,7 +59,8 @@ async def test_light_command_matches_app_not_hue():
             ("power", 1),
         ],
     )
-    assert light.is_on is False
+    # The request shows at once; reports take over after the hold.
+    assert light.is_on is True
     assert light.unique_id == "nomaiq_light_serial"
 
 

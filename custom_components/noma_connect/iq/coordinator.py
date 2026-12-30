@@ -215,7 +215,7 @@ class NomaIQDataUpdateCoordinator(DataUpdateCoordinator):
     def device(self, serial):
         return (self.data or {}).get(serial)
 
-    async def write(self, serial, values):
+    async def write(self, serial, values, *, refresh=True):
         device = self.device(serial)
         if device is None or not device.online:
             raise HomeAssistantError("NOMA iQ device is unavailable")
@@ -227,4 +227,5 @@ class NomaIQDataUpdateCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError("NOMA iQ needs reauthentication") from err
         except NomaError as err:
             raise HomeAssistantError(str(err)) from err
-        await self.async_request_refresh()
+        if refresh:
+            await self.async_request_refresh()

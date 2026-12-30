@@ -11,6 +11,11 @@
 
 ## What It Does
 
+> **Personal fork** of [krisrice1990-alt/noma-connect](https://github.com/krisrice1990-alt/noma-connect).
+> It sends only the newest value while a HomeKit colour wheel or brightness slider
+> moves on NOMA iQ lights, and shows the requested state immediately. All other
+> credit goes to the original author. Licensed under GPL-3.0, like the original.
+
 NOMA Connect lets you control NOMA Advanced Christmas and NOMA iQ devices from
 Home Assistant. Devices stay paired with their official apps. Local control is
 used first, with cloud fallback available in the default **Auto** mode.
