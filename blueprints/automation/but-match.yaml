@@ -1,0 +1,267 @@
+blueprint:
+  name: But du match
+  description: >-
+    Fait flasher tes lumières quand ton équipe marque, après le délai de ta
+    télé. Pèse sur le bouton Tester pour essayer tout de suite.
+  domain: automation
+  source_url: https://github.com/charlie2002-ca/noma-connect/blob/blueprints/blueprints/automation/but-match.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    equipe:
+      name: Équipe
+      description: Le capteur Team Tracker de ton équipe.
+      selector:
+        entity:
+          filter:
+            - integration: teamtracker
+              domain: sensor
+    lumieres:
+      name: Lumières
+      description: >-
+        Ampoules ou groupes, toutes marques. Pour les Globe, choisis celles de
+        Tuya Local (elles jouent ton ambiance Smart Life). Les autres
+        alternent entre les trois couleurs.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    mode_match:
+      name: Mode match
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    delai:
+      name: Délai télé
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    bouton_test:
+      name: Bouton Tester
+      description: Lance le flash immédiatement, sans délai ni Mode match.
+      selector:
+        entity:
+          filter:
+            - domain: input_button
+    telephone:
+      name: Téléphone à aviser
+      description: Reçoit le résultat quand tu pèses sur Tester.
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    code_ambiance:
+      name: Code de l'ambiance (facultatif)
+      description: Vide = la dernière ambiance jouée dans Smart Life.
+      default: ""
+      selector:
+        text:
+    points:
+      name: Points minimum
+      description: Hockey = 1. Football = 6 (touchés) ou 3 (placements aussi).
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          mode: box
+    duree:
+      name: Durée du flash
+      default: 10
+      selector:
+        number:
+          min: 2
+          max: 30
+          unit_of_measurement: s
+    couleur1:
+      name: Couleur 1
+      default: [255, 0, 0]
+      selector:
+        color_rgb:
+    couleur2:
+      name: Couleur 2
+      default: [255, 255, 255]
+      selector:
+        color_rgb:
+    couleur3:
+      name: Couleur 3
+      default: [0, 0, 255]
+      selector:
+        color_rgb:
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    id: but
+    entity_id: !input equipe
+    attribute: team_score
+  - trigger: state
+    id: test
+    entity_id: !input bouton_test
+    not_from:
+      - unavailable
+    not_to:
+      - unavailable
+      - unknown
+
+variables:
+  choix: !input lumieres
+  delai: !input delai
+  mode_match: !input mode_match
+  code: !input code_ambiance
+  points: !input points
+  duree: !input duree
+  couleur1: !input couleur1
+  couleur2: !input couleur2
+  couleur3: !input couleur3
+
+conditions:
+  - condition: template
+    value_template: >-
+      {% if trigger.id == 'test' %}
+        true
+      {% else %}
+        {% set avant = (trigger.from_state.attributes.team_score if trigger.from_state else none) | int(-1) %}
+        {% set apres = (trigger.to_state.attributes.team_score if trigger.to_state else none) | int(-1) %}
+        {{ is_state(mode_match, 'on') and avant >= 0 and apres - avant >= points | int }}
+      {% endif %}
+
+actions:
+  # « Exécuter les actions » et le bouton Tester passent tout droit.
+  - variables:
+      est_un_but: "{{ trigger is defined and trigger.id | default('') == 'but' }}"
+  - if:
+      - condition: template
+        value_template: "{{ est_un_but }}"
+    then:
+      - delay:
+          seconds: "{{ states(delai) | int(60) }}"
+      - if:
+          - condition: template
+            value_template: "{{ not is_state(mode_match, 'on') }}"
+        then:
+          - stop: Mode match fermé pendant l'attente
+
+  # Trie les ampoules : celles qui savent jouer une ambiance, et les autres.
+  - variables:
+      ampoules: >-
+        {% set ns = namespace(l=[]) %}
+        {% for a in choix %}
+          {% for b in state_attr(a, 'entity_id') or [a] %}
+            {% set ns.l = ns.l + (state_attr(b, 'entity_id') or [b]) | list %}
+          {% endfor %}
+        {% endfor %}
+        {{ ns.l | unique | reject('is_state', ['unavailable', 'unknown']) | list }}
+  - variables:
+      ambiance: >-
+        {% set ns = namespace(l=[]) %}
+        {% for a in ampoules if 'Scene' in (state_attr(a, 'effect_list') or []) %}
+          {% set ns.l = ns.l + [a] %}
+        {% endfor %}
+        {{ ns.l }}
+  - variables:
+      couleurs: "{{ ampoules | reject('in', ambiance) | list }}"
+      textes: >-
+        {% set ns = namespace(l=[]) %}
+        {% for a in ambiance %}
+          {% set ns.l = ns.l + (device_entities(device_id(a)) | select('match', 'text[.]')
+             | select('search', 'scene') | list)[:1] %}
+        {% endfor %}
+        {{ ns.l }}
+  - if:
+      - condition: template
+        value_template: "{{ not est_un_but }}"
+    then:
+      - domain: mobile_app
+        type: notify
+        device_id: !input telephone
+        continue_on_error: true
+        title: Test du but
+        message: >-
+          {{ ambiance | length }} ampoule(s) avec ambiance,
+          {{ couleurs | length }} avec couleurs.
+          {{ 'Aucune lumière disponible, vérifie ton choix.' if ampoules | length == 0 else '' }}
+  - if:
+      - condition: template
+        value_template: "{{ ampoules | length == 0 }}"
+    then:
+      - stop: Aucune lumière disponible
+
+  # Retient l'état actuel, puis lance tout en même temps.
+  - action: scene.create
+    data:
+      scene_id: avant_le_but
+      snapshot_entities: "{{ ampoules }}"
+  - variables:
+      fin: "{{ as_timestamp(now()) + duree }}"
+  - if:
+      - condition: template
+        value_template: "{{ code | trim | length > 0 and textes | length > 0 }}"
+    then:
+      - action: text.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ textes }}"
+        data:
+          value: "{{ code | trim }}"
+  - if:
+      - condition: template
+        value_template: "{{ ambiance | length > 0 }}"
+    then:
+      - action: light.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ ambiance }}"
+        data:
+          effect: Scene
+  - if:
+      - condition: template
+        value_template: "{{ couleurs | length > 0 }}"
+    then:
+      - action: light.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ couleurs }}"
+        data:
+          rgb_color: "{{ couleur1 }}"
+          brightness_pct: 100
+      - repeat:
+          while:
+            - condition: template
+              value_template: "{{ as_timestamp(now()) < fin }}"
+          sequence:
+            - repeat:
+                for_each: "{{ [couleur1, [0, 0, 0], couleur2, [0, 0, 0], couleur3, [0, 0, 0]] }}"
+                sequence:
+                  - parallel:
+                      - action: light.turn_on
+                        continue_on_error: true
+                        target:
+                          entity_id: "{{ couleurs }}"
+                        data:
+                          rgb_color: "{{ repeat.item }}"
+                      - delay:
+                          milliseconds: 250
+    else:
+      - delay:
+          seconds: "{{ duree }}"
+
+  # Éteindre d'abord sort l'ampoule de son ambiance, puis on remet comme avant.
+  - if:
+      - condition: template
+        value_template: "{{ ambiance | length > 0 }}"
+    then:
+      - action: light.turn_off
+        continue_on_error: true
+        target:
+          entity_id: "{{ ambiance }}"
+      - delay:
+          seconds: 1
+  - action: scene.turn_on
+    target:
+      entity_id: scene.avant_le_but
