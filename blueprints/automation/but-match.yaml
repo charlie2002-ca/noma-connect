@@ -53,15 +53,50 @@ blueprint:
         device:
           filter:
             - integration: mobile_app
+    effet_equipe:
+      name: Effet de cette équipe
+      description: >-
+        « Mon code » utilise le champ Code de l'ambiance. Les autres sont déjà
+        prêts, rien à créer dans Smart Life.
+      default: Mon code
+      selector:
+        select:
+          options:
+            - Mon code
+            - Canadiens
+            - Bengals
+            - Lumière de but
+            - Party
+    choix_effet:
+      name: Sélecteur d'effet (facultatif)
+      description: >-
+        Liste déroulante (entrée) pour changer d'effet selon ton humeur.
+        Options reconnues : Équipe, Canadiens, Bengals, Lumière de but, Party,
+        Tranquille. « Équipe » garde l'effet choisi plus haut.
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: input_select
+    vitesse:
+      name: Vitesse des effets
+      description: >-
+        70 = moyenne. Baisse-la s'il y a du monde, les flashs rapides sont
+        risqués pour les personnes épileptiques. Ne change pas « Mon code ».
+      default: 70
+      selector:
+        number:
+          min: 30
+          max: 95
     code_ambiance:
       name: Code de l'ambiance (facultatif)
-      description: Vide = la dernière ambiance jouée dans Smart Life.
+      description: Pour « Mon code ». Vide = la dernière ambiance jouée dans Smart Life.
       default: ""
       selector:
         text:
     points:
       name: Points minimum
-      description: Hockey = 1. Football = 6 (touchés) ou 3 (placements aussi).
+      description: Hockey = 1. Football = 6 (touchés) ou 3 (placements aussi). À changer selon l'équipe.
       default: 1
       selector:
         number:
@@ -113,7 +148,10 @@ variables:
   choix: !input lumieres
   delai: !input delai
   mode_match: !input mode_match
-  code: !input code_ambiance
+  mon_code: !input code_ambiance
+  effet_equipe: !input effet_equipe
+  choix_effet: !input choix_effet
+  vitesse: !input vitesse
   points: !input points
   duree: !input duree
   couleur1: !input couleur1
@@ -134,6 +172,7 @@ conditions:
 actions:
   # « Exécuter les actions » et le bouton Tester passent tout droit.
   - variables:
+      memoire: "avant_{{ this.entity_id.split('.')[1] if this is defined else 'le_but' }}"
       est_un_but: "{{ trigger is defined and trigger.id | default('') == 'but' }}"
   - if:
       - condition: template
@@ -146,6 +185,49 @@ actions:
             value_template: "{{ not is_state(mode_match, 'on') }}"
         then:
           - stop: Mode match fermé pendant l'attente
+
+  # Choisit l'effet : le sélecteur d'abord, sinon celui de l'équipe.
+  - variables:
+      humeur: "{{ (states(choix_effet) if choix_effet is string and choix_effet else 'Équipe') | lower }}"
+      tranquille: "{{ 'tranquille' in humeur }}"
+      effet: >-
+        {% set connus = ['canadiens', 'bengals', 'lumière de but', 'party'] %}
+        {{ humeur if humeur in connus else effet_equipe | lower }}
+  # Couleurs : [teinte, saturation, intensité] ou « blanc » (vraies DEL blanches).
+  - variables:
+      recette: >-
+        {% set r = {
+          'canadiens': {'t': [[240, 1000, 1000], 'blanc', [0, 1000, 1000]],
+                        'c': [[0, 0, 255], [255, 255, 255], [255, 0, 0]]},
+          'bengals': {'t': [[18, 1000, 1000], [18, 1000, 10], 'blanc', [18, 1000, 10]],
+                      'c': [[255, 76, 0], [255, 255, 255]]},
+          'lumière de but': {'t': [[0, 1000, 1000], [0, 1000, 10]],
+                             'c': [[255, 0, 0]]},
+          'party': {'t': [[300, 1000, 1000], [60, 1000, 1000], [180, 1000, 1000], [120, 1000, 1000]],
+                    'c': [[255, 0, 255], [255, 255, 0], [0, 255, 255], [0, 255, 0]]}
+        } %}
+        {% set defaut = {'t': r['canadiens']['t'] if tranquille else [], 'c': [couleur1, couleur2, couleur3]} %}
+        {{ r.get(effet, defaut) }}
+  - variables:
+      code: >-
+        {% if recette['t'] | length == 0 %}
+          {{ mon_code }}
+        {% else %}
+          {% set v = '%02x' | format([vitesse | int, 40] | min if tranquille else vitesse | int) %}
+          {% set ns = namespace(x='0c') %}
+          {% for u in recette['t'] %}
+            {% set ns.x = ns.x ~ v ~ v ~ ('02' if tranquille else '01') ~
+               ('00000000000003e803e8' if u is string else '%04x%04x%04x00000000' | format(u[0], u[1], u[2])) %}
+          {% endfor %}
+          {{ 'c:' ~ ns.x }}
+        {% endif %}
+      pas_ms: "{{ 1000 if tranquille else 250 }}"
+      sequence_couleurs: >-
+        {% set ns = namespace(l=[]) %}
+        {% for c in recette['c'] %}
+          {% set ns.l = ns.l + ([c] if tranquille else [c, [0, 0, 0]]) %}
+        {% endfor %}
+        {{ ns.l }}
 
   # Trie les ampoules : celles qui savent jouer une ambiance, et les autres.
   - variables:
@@ -185,6 +267,9 @@ actions:
         message: >-
           {{ ambiance | length }} ampoule(s) avec ambiance,
           {{ couleurs | length }} avec couleurs.
+          Effet : {{ effet }}{{ ' (tranquille)' if tranquille else '' }}.
+          {{ 'Code ignoré par ' ~ (ambiance | length - textes | length) ~ ' ampoule(s) : active leur entité text Scène.'
+             if code | string | replace('c:', '') | trim | length > 0 and textes | length < ambiance | length else '' }}
           {{ 'Aucune lumière disponible, vérifie ton choix.' if ampoules | length == 0 else '' }}
   - if:
       - condition: template
@@ -195,20 +280,20 @@ actions:
   # Retient l'état actuel, puis lance tout en même temps.
   - action: scene.create
     data:
-      scene_id: avant_le_but
+      scene_id: "{{ memoire }}"
       snapshot_entities: "{{ ampoules }}"
   - variables:
       fin: "{{ as_timestamp(now()) + duree }}"
   - if:
       - condition: template
-        value_template: "{{ code | trim | length > 0 and textes | length > 0 }}"
+        value_template: "{{ code | string | replace('c:', '') | trim | length > 0 and textes | length > 0 }}"
     then:
       - action: text.set_value
         continue_on_error: true
         target:
           entity_id: "{{ textes }}"
         data:
-          value: "{{ code | trim }}"
+          value: "{{ code | string | replace('c:', '') | trim }}"
   - if:
       - condition: template
         value_template: "{{ ambiance | length > 0 }}"
@@ -228,7 +313,7 @@ actions:
         target:
           entity_id: "{{ couleurs }}"
         data:
-          rgb_color: "{{ couleur1 }}"
+          rgb_color: "{{ recette['c'][0] }}"
           brightness_pct: 100
       - repeat:
           while:
@@ -236,7 +321,7 @@ actions:
               value_template: "{{ as_timestamp(now()) < fin }}"
           sequence:
             - repeat:
-                for_each: "{{ [couleur1, [0, 0, 0], couleur2, [0, 0, 0], couleur3, [0, 0, 0]] }}"
+                for_each: "{{ sequence_couleurs }}"
                 sequence:
                   - parallel:
                       - action: light.turn_on
@@ -246,7 +331,7 @@ actions:
                         data:
                           rgb_color: "{{ repeat.item }}"
                       - delay:
-                          milliseconds: 250
+                          milliseconds: "{{ pas_ms }}"
     else:
       - delay:
           seconds: "{{ duree }}"
@@ -264,4 +349,4 @@ actions:
           seconds: 1
   - action: scene.turn_on
     target:
-      entity_id: scene.avant_le_but
+      entity_id: "scene.{{ memoire }}"
