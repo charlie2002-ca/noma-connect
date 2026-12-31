@@ -1,0 +1,93 @@
+blueprint:
+  name: Calibrer le délai de la télé
+  description: >-
+    Pèse une fois sur le bouton, attends la notification, puis pèse encore quand
+    ta télé affiche le temps indiqué. Le délai se règle tout seul.
+  domain: automation
+  source_url: https://github.com/charlie2002-ca/noma-connect/blob/blueprints/blueprints/automation/calibrer-delai-tele.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    equipe:
+      name: Équipe
+      description: Le capteur Team Tracker de l'équipe qui joue.
+      selector:
+        entity:
+          filter:
+            - integration: teamtracker
+              domain: sensor
+    bouton:
+      name: Bouton Calibrer
+      selector:
+        entity:
+          filter:
+            - domain: input_button
+    delai:
+      name: Délai télé
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    telephone:
+      name: Téléphone à aviser
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    marge:
+      name: Marge de sécurité
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 60
+          unit_of_measurement: s
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input bouton
+    not_from:
+      - unavailable
+    not_to:
+      - unavailable
+      - unknown
+
+variables:
+  equipe: !input equipe
+  delai: !input delai
+  marge: !input marge
+
+actions:
+  - wait_for_trigger:
+      - trigger: state
+        entity_id: !input equipe
+        attribute: clock
+    timeout: "00:03:00"
+    continue_on_timeout: false
+  - variables:
+      depart: "{{ as_timestamp(now()) }}"
+  - domain: mobile_app
+    type: notify
+    device_id: !input telephone
+    title: Calibration télé
+    message: >-
+      Pèse encore sur Calibrer quand ta télé affiche {{ state_attr(equipe, 'clock') }}
+  - wait_for_trigger:
+      - trigger: state
+        entity_id: !input bouton
+    timeout: "00:03:00"
+    continue_on_timeout: false
+  - action: input_number.set_value
+    target:
+      entity_id: !input delai
+    data:
+      value: >-
+        {{ [(as_timestamp(now()) - depart) | round(0) | int + marge | int,
+            state_attr(delai, 'max') | int(180)] | min }}
+  - domain: mobile_app
+    type: notify
+    device_id: !input telephone
+    message: "Délai réglé à {{ states(delai) | int }} secondes"

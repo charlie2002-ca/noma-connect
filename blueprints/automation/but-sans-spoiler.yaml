@@ -1,0 +1,146 @@
+blueprint:
+  name: But ou touché sans spoiler
+  description: >-
+    Fait flasher tes lumières quand ton équipe marque, après un délai réglable
+    pour ne pas devancer ta télé. Utilise un capteur Team Tracker.
+  domain: automation
+  source_url: https://github.com/charlie2002-ca/noma-connect/blob/blueprints/blueprints/automation/but-sans-spoiler.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    equipe:
+      name: Équipe
+      description: Le capteur Team Tracker de ton équipe.
+      selector:
+        entity:
+          filter:
+            - integration: teamtracker
+              domain: sensor
+    points:
+      name: Points minimum
+      description: Hockey ou soccer = 1. Football = 6 (touchés seulement) ou 3 (placements aussi).
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          mode: box
+    mode_match:
+      name: Mode match
+      description: Interrupteur (entrée) à activer quand tu écoutes le match.
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    delai:
+      name: Délai télé
+      description: Nombre (entrée) en secondes.
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    lumieres:
+      name: Lumières
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    couleur:
+      name: Couleur
+      default: [255, 0, 0]
+      selector:
+        color_rgb:
+    repetitions:
+      name: Nombre de flashs
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 15
+    adaptive:
+      name: Profil Adaptive Lighting (facultatif)
+      description: L'interrupteur principal du profil. L'ajustement reprend après le flash.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: adaptive_lighting
+              domain: switch
+
+mode: parallel
+max: 10
+
+triggers:
+  - trigger: state
+    entity_id: !input equipe
+    attribute: team_score
+
+variables:
+  points: !input points
+  delai: !input delai
+  lumieres: !input lumieres
+  adaptive: !input adaptive
+
+conditions:
+  - condition: state
+    entity_id: !input mode_match
+    state: "on"
+  # Un pointage de départ inconnu (redémarrage) ne compte pas comme un but.
+  - condition: template
+    value_template: >-
+      {% set avant = (trigger.from_state.attributes.team_score if trigger.from_state else none) | int(-1) %}
+      {% set apres = (trigger.to_state.attributes.team_score if trigger.to_state else none) | int(-1) %}
+      {{ avant >= 0 and apres - avant >= points | int }}
+
+actions:
+  - delay:
+      seconds: "{{ states(delai) | int(60) }}"
+  # Permet d'annuler en fermant le mode match pendant l'attente.
+  - condition: state
+    entity_id: !input mode_match
+    state: "on"
+  - variables:
+      a_reprendre: >-
+        {% set ns = namespace(manuel=[]) %}
+        {% for s in adaptive %}
+          {% set ns.manuel = ns.manuel + (state_attr(s, 'manual_control') or []) | list %}
+        {% endfor %}
+        {{ lumieres | reject('in', ns.manuel) | list }}
+  - action: scene.create
+    data:
+      scene_id: avant_le_but
+      snapshot_entities: !input lumieres
+  - repeat:
+      count: !input repetitions
+      sequence:
+        - action: light.turn_on
+          target:
+            entity_id: !input lumieres
+          data:
+            rgb_color: !input couleur
+            brightness_pct: 100
+        - delay: "00:00:01"
+        - action: light.turn_on
+          target:
+            entity_id: !input lumieres
+          data:
+            brightness_pct: 20
+        - delay: "00:00:01"
+  - action: scene.turn_on
+    target:
+      entity_id: scene.avant_le_but
+  - if:
+      - condition: template
+        value_template: "{{ adaptive | length > 0 and a_reprendre | length > 0 }}"
+    then:
+      - delay: "00:00:02"
+      - repeat:
+          for_each: !input adaptive
+          sequence:
+            - action: adaptive_lighting.set_manual_control
+              data:
+                entity_id: "{{ repeat.item }}"
+                lights: "{{ a_reprendre }}"
+                manual_control: false
