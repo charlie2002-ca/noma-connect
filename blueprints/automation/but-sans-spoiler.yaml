@@ -40,7 +40,30 @@ blueprint:
           filter:
             - domain: input_number
     lumieres:
-      name: Lumières
+      name: Lumières contrôlées par couleur
+      description: Pour les ampoules locales et rapides, comme les NOMA iQ. Pas les Globe.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    scenes_tuya:
+      name: Effets Tuya (Globe)
+      description: >-
+        Scènes « Tap-to-Run » créées dans l'app Smart Life. L'ampoule fait
+        l'effet elle-même, donc sans délai entre les couleurs.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: tuya
+              domain: scene
+    lumieres_tuya:
+      name: Lumières Tuya (Globe) touchées par ces effets
+      description: Sert à les remettre comme avant à la fin.
+      default: []
       selector:
         entity:
           multiple: true
@@ -110,6 +133,9 @@ variables:
   points: !input points
   delai: !input delai
   lumieres: !input lumieres
+  lumieres_tuya: !input lumieres_tuya
+  scenes_tuya: !input scenes_tuya
+  toutes: "{{ lumieres + lumieres_tuya }}"
   adaptive: !input adaptive
   duree: !input duree
   periode: !input periode
@@ -132,6 +158,8 @@ conditions:
 actions:
   - delay:
       seconds: "{{ states(delai) | int(60) }}"
+  - condition: template
+    value_template: "{{ toutes | length > 0 }}"
   # Permet d'annuler en fermant le mode match pendant l'attente.
   - condition: state
     entity_id: !input mode_match
@@ -142,51 +170,78 @@ actions:
         {% for s in adaptive %}
           {% set ns.manuel = ns.manuel + (state_attr(s, 'manual_control') or []) | list %}
         {% endfor %}
-        {{ lumieres | reject('in', ns.manuel) | list }}
+        {{ toutes | reject('in', ns.manuel) | list }}
   - action: scene.create
     data:
       scene_id: avant_le_but
-      snapshot_entities: !input lumieres
-  - action: light.turn_on
-    target:
-      entity_id: !input lumieres
-    data:
-      rgb_color: !input couleur
-      brightness_pct: 100
+      snapshot_entities: "{{ toutes }}"
   - variables:
       fin: "{{ as_timestamp(now()) + duree }}"
       pas: "{{ periode / 2 if noir else periode }}"
-  # Commande et attente partent ensemble pour garder un rythme régulier.
-  - repeat:
-      while:
-        - condition: template
-          value_template: "{{ as_timestamp(now()) < fin }}"
-      sequence:
-        - repeat:
-            for_each: "{{ [couleur1, couleur2, couleur3] }}"
-            sequence:
-              - parallel:
-                  - action: light.turn_on
-                    continue_on_error: true
-                    target:
-                      entity_id: !input lumieres
-                    data:
-                      rgb_color: "{{ repeat.item }}"
-                  - delay:
-                      seconds: "{{ pas }}"
-              - if:
-                  - condition: template
-                    value_template: "{{ noir }}"
-                then:
+  - if:
+      - condition: template
+        value_template: "{{ scenes_tuya | length > 0 }}"
+    then:
+      - action: scene.turn_on
+        continue_on_error: true
+        target:
+          entity_id: !input scenes_tuya
+  - if:
+      - condition: template
+        value_template: "{{ lumieres | length > 0 }}"
+    then:
+      - action: light.turn_on
+        target:
+          entity_id: !input lumieres
+        data:
+          rgb_color: !input couleur
+          brightness_pct: 100
+      # Commande et attente partent ensemble pour garder un rythme régulier.
+      - repeat:
+          while:
+            - condition: template
+              value_template: "{{ as_timestamp(now()) < fin }}"
+          sequence:
+            - repeat:
+                for_each: "{{ [couleur1, couleur2, couleur3] }}"
+                sequence:
                   - parallel:
                       - action: light.turn_on
                         continue_on_error: true
                         target:
                           entity_id: !input lumieres
                         data:
-                          rgb_color: [0, 0, 0]
+                          rgb_color: "{{ repeat.item }}"
                       - delay:
                           seconds: "{{ pas }}"
+                  - if:
+                      - condition: template
+                        value_template: "{{ noir }}"
+                    then:
+                      - parallel:
+                          - action: light.turn_on
+                            continue_on_error: true
+                            target:
+                              entity_id: !input lumieres
+                            data:
+                              rgb_color: [0, 0, 0]
+                          - delay:
+                              seconds: "{{ pas }}"
+    else:
+      - delay:
+          seconds: "{{ duree }}"
+  # Un effet Tuya ne change pas l'état vu par Home Assistant, qui croirait
+  # n'avoir rien à restaurer. On éteint d'abord pour forcer la remise en place.
+  - if:
+      - condition: template
+        value_template: "{{ lumieres_tuya | length > 0 }}"
+    then:
+      - action: light.turn_off
+        continue_on_error: true
+        target:
+          entity_id: !input lumieres_tuya
+      - wait_template: "{{ expand(lumieres_tuya) | selectattr('state', 'eq', 'on') | list | length == 0 }}"
+        timeout: "00:00:05"
   - action: scene.turn_on
     target:
       entity_id: scene.avant_le_but
