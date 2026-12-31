@@ -51,14 +51,17 @@ blueprint:
     lumieres_locales:
       name: Lumières Tuya Local (Globe)
       description: >-
-        Ampoules ajoutées avec l'intégration Tuya Local. Elles jouent
-        elles-mêmes une ambiance créée dans Smart Life.
+        Ampoules ajoutées avec l'intégration Tuya Local, ou un groupe
+        Home Assistant qui les contient. Elles jouent elles-mêmes une
+        ambiance créée dans Smart Life.
       default: []
       selector:
         entity:
           multiple: true
           filter:
             - integration: tuya_local
+              domain: light
+            - integration: group
               domain: light
     code_ambiance:
       name: Code de l'ambiance (Tuya Local)
@@ -155,7 +158,14 @@ variables:
   lumieres: !input lumieres
   lumieres_tuya: !input lumieres_tuya
   scenes_tuya: !input scenes_tuya
-  lumieres_locales: !input lumieres_locales
+  choix_locales: !input lumieres_locales
+  lumieres_locales: >-
+    {% set ns = namespace(l=[]) %}
+    {% for a in choix_locales %}
+      {% set membres = state_attr(a, 'entity_id') %}
+      {% set ns.l = ns.l + (membres | list if membres else [a]) %}
+    {% endfor %}
+    {{ ns.l | unique | list }}
   code_ambiance: !input code_ambiance
   a_restaurer: "{{ lumieres_tuya + lumieres_locales }}"
   toutes: "{{ lumieres + lumieres_tuya + lumieres_locales }}"
@@ -209,36 +219,41 @@ actions:
         continue_on_error: true
         target:
           entity_id: !input scenes_tuya
-  - repeat:
-      for_each: "{{ lumieres_locales }}"
-      sequence:
-        - variables:
-            texte: >-
-              {{ device_entities(device_id(repeat.item)) | select('match', 'text[.]')
-                 | select('search', 'scene|ambiance') | list }}
-            effet: >-
-              {{ (state_attr(repeat.item, 'effect_list') or [])
-                 | select('search', '^scene$', ignorecase=true) | first | default('') }}
-        - if:
-            - condition: template
-              value_template: "{{ code_ambiance | trim | length > 0 and texte | length > 0 }}"
-          then:
-            - action: text.set_value
-              continue_on_error: true
-              target:
-                entity_id: "{{ texte[0] }}"
-              data:
-                value: "{{ code_ambiance | trim }}"
-        - if:
-            - condition: template
-              value_template: "{{ effet | length > 0 }}"
-          then:
-            - action: light.turn_on
-              continue_on_error: true
-              target:
-                entity_id: "{{ repeat.item }}"
-              data:
-                effect: "{{ effet }}"
+  # Une seule commande pour toutes les ampoules, pour qu'elles partent ensemble.
+  - variables:
+      textes: >-
+        {% set ns = namespace(l=[]) %}
+        {% for a in lumieres_locales %}
+          {% set ns.l = ns.l + (device_entities(device_id(a)) | select('match', 'text[.]')
+             | select('search', 'scene|ambiance') | list)[:1] %}
+        {% endfor %}
+        {{ ns.l }}
+      avec_effet: >-
+        {% set ns = namespace(l=[]) %}
+        {% for a in lumieres_locales if 'Scene' in (state_attr(a, 'effect_list') or []) %}
+          {% set ns.l = ns.l + [a] %}
+        {% endfor %}
+        {{ ns.l }}
+  - if:
+      - condition: template
+        value_template: "{{ code_ambiance | trim | length > 0 and textes | length > 0 }}"
+    then:
+      - action: text.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ textes }}"
+        data:
+          value: "{{ code_ambiance | trim }}"
+  - if:
+      - condition: template
+        value_template: "{{ avec_effet | length > 0 }}"
+    then:
+      - action: light.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ avec_effet }}"
+        data:
+          effect: Scene
   - if:
       - condition: template
         value_template: "{{ lumieres | length > 0 }}"
