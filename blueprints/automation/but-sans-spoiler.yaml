@@ -48,6 +48,26 @@ blueprint:
           multiple: true
           filter:
             - domain: light
+    lumieres_locales:
+      name: Lumières Tuya Local (Globe)
+      description: >-
+        Ampoules ajoutées avec l'intégration Tuya Local. Elles jouent
+        elles-mêmes une ambiance créée dans Smart Life.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: tuya_local
+              domain: light
+    code_ambiance:
+      name: Code de l'ambiance (Tuya Local)
+      description: >-
+        La valeur de l'entité texte « Scène » de l'ampoule pendant que
+        l'ambiance joue. Vide = rejouer la dernière ambiance utilisée.
+      default: ""
+      selector:
+        text:
     scenes_tuya:
       name: Effets Tuya (Globe)
       description: >-
@@ -135,7 +155,10 @@ variables:
   lumieres: !input lumieres
   lumieres_tuya: !input lumieres_tuya
   scenes_tuya: !input scenes_tuya
-  toutes: "{{ lumieres + lumieres_tuya }}"
+  lumieres_locales: !input lumieres_locales
+  code_ambiance: !input code_ambiance
+  a_restaurer: "{{ lumieres_tuya + lumieres_locales }}"
+  toutes: "{{ lumieres + lumieres_tuya + lumieres_locales }}"
   adaptive: !input adaptive
   duree: !input duree
   periode: !input periode
@@ -186,6 +209,36 @@ actions:
         continue_on_error: true
         target:
           entity_id: !input scenes_tuya
+  - repeat:
+      for_each: "{{ lumieres_locales }}"
+      sequence:
+        - variables:
+            texte: >-
+              {{ device_entities(device_id(repeat.item)) | select('match', 'text[.]')
+                 | select('search', 'scene|ambiance') | list }}
+            effet: >-
+              {{ (state_attr(repeat.item, 'effect_list') or [])
+                 | select('search', '^scene$', ignorecase=true) | first | default('') }}
+        - if:
+            - condition: template
+              value_template: "{{ code_ambiance | trim | length > 0 and texte | length > 0 }}"
+          then:
+            - action: text.set_value
+              continue_on_error: true
+              target:
+                entity_id: "{{ texte[0] }}"
+              data:
+                value: "{{ code_ambiance | trim }}"
+        - if:
+            - condition: template
+              value_template: "{{ effet | length > 0 }}"
+          then:
+            - action: light.turn_on
+              continue_on_error: true
+              target:
+                entity_id: "{{ repeat.item }}"
+              data:
+                effect: "{{ effet }}"
   - if:
       - condition: template
         value_template: "{{ lumieres | length > 0 }}"
@@ -234,13 +287,13 @@ actions:
   # n'avoir rien à restaurer. On éteint d'abord pour forcer la remise en place.
   - if:
       - condition: template
-        value_template: "{{ lumieres_tuya | length > 0 }}"
+        value_template: "{{ a_restaurer | length > 0 }}"
     then:
       - action: light.turn_off
         continue_on_error: true
         target:
-          entity_id: !input lumieres_tuya
-      - wait_template: "{{ expand(lumieres_tuya) | selectattr('state', 'eq', 'on') | list | length == 0 }}"
+          entity_id: "{{ a_restaurer }}"
+      - wait_template: "{{ expand(a_restaurer) | selectattr('state', 'eq', 'on') | list | length == 0 }}"
         timeout: "00:00:05"
   - action: scene.turn_on
     target:
