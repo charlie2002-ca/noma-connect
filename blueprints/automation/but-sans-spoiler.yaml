@@ -47,17 +47,46 @@ blueprint:
           filter:
             - domain: light
     couleur:
-      name: Couleur
+      name: Première couleur
       default: [255, 0, 0]
       selector:
         color_rgb:
-    repetitions:
-      name: Nombre de flashs
-      default: 5
+    couleur2:
+      name: Deuxième couleur
+      default: [255, 255, 255]
+      selector:
+        color_rgb:
+    couleur3:
+      name: Troisième couleur
+      default: [0, 0, 255]
+      selector:
+        color_rgb:
+    duree:
+      name: Durée totale
+      default: 10
       selector:
         number:
-          min: 1
-          max: 15
+          min: 2
+          max: 30
+          unit_of_measurement: s
+    periode:
+      name: Durée d'un flash
+      description: >-
+        Plus court = plus nerveux. Si les couleurs se fondent ensemble, augmente
+        à 0,8 ou 1. Le minimum limite les flashs à moins de 3 par seconde.
+      default: 0.5
+      selector:
+        number:
+          min: 0.4
+          max: 3
+          step: 0.1
+          unit_of_measurement: s
+    noir:
+      name: Noir entre les couleurs
+      description: Donne un effet stroboscopique plus franc.
+      default: true
+      selector:
+        boolean:
     adaptive:
       name: Profil Adaptive Lighting (facultatif)
       description: L'interrupteur principal du profil. L'ajustement reprend après le flash.
@@ -82,6 +111,12 @@ variables:
   delai: !input delai
   lumieres: !input lumieres
   adaptive: !input adaptive
+  duree: !input duree
+  periode: !input periode
+  noir: !input noir
+  couleur1: !input couleur
+  couleur2: !input couleur2
+  couleur3: !input couleur3
 
 conditions:
   - condition: state
@@ -112,22 +147,46 @@ actions:
     data:
       scene_id: avant_le_but
       snapshot_entities: !input lumieres
+  - action: light.turn_on
+    target:
+      entity_id: !input lumieres
+    data:
+      rgb_color: !input couleur
+      brightness_pct: 100
+  - variables:
+      fin: "{{ as_timestamp(now()) + duree }}"
+      pas: "{{ periode / 2 if noir else periode }}"
+  # Commande et attente partent ensemble pour garder un rythme régulier.
   - repeat:
-      count: !input repetitions
+      while:
+        - condition: template
+          value_template: "{{ as_timestamp(now()) < fin }}"
       sequence:
-        - action: light.turn_on
-          target:
-            entity_id: !input lumieres
-          data:
-            rgb_color: !input couleur
-            brightness_pct: 100
-        - delay: "00:00:01"
-        - action: light.turn_on
-          target:
-            entity_id: !input lumieres
-          data:
-            brightness_pct: 20
-        - delay: "00:00:01"
+        - repeat:
+            for_each: "{{ [couleur1, couleur2, couleur3] }}"
+            sequence:
+              - parallel:
+                  - action: light.turn_on
+                    continue_on_error: true
+                    target:
+                      entity_id: !input lumieres
+                    data:
+                      rgb_color: "{{ repeat.item }}"
+                  - delay:
+                      seconds: "{{ pas }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ noir }}"
+                then:
+                  - parallel:
+                      - action: light.turn_on
+                        continue_on_error: true
+                        target:
+                          entity_id: !input lumieres
+                        data:
+                          rgb_color: [0, 0, 0]
+                      - delay:
+                          seconds: "{{ pas }}"
   - action: scene.turn_on
     target:
       entity_id: scene.avant_le_but
